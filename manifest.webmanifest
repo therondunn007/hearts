@@ -1,0 +1,32 @@
+{
+  "background_color": "#4a0d16",
+  "description": "Hearts card game for 4 players. Lowest score wins \u2014 first to 100 ends the game. Pass 3 cards, dodge the Queen of Spades.",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "icon-512.png",
+      "type": "image/png"
+    }
+  ],
+  "id": "./index.html",
+  "name": "Hearts",
+  "orientation": "portrait",
+  "scope": "./",
+  "short_name": "Hearts",
+  "start_url": "./index.html",
+  "theme_color": "#6e1420"
+}
