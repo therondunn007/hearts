@@ -905,17 +905,6 @@ a.ghost-btn{text-align:center;text-decoration:none;color:var(--text);box-sizing:
   </div>
 </div>
 
-<!-- ============ JOIN AS: TEAMMATE OR OPPONENT ============ -->
-<div class="overlay" id="joinAsOverlay" role="dialog" aria-modal="true" aria-label="Pick your seat">
-  <div class="sheet">
-    <h2>Join as…</h2>
-    <p class="small muted" id="joinAsSub">Pick where you'd like to sit at this table — every player is on their own in Hearts.</p>
-    <button class="big-btn" id="joinAsTeamBtn">🪑 Across from the host</button>
-    <button class="big-btn" id="joinAsOppBtn" style="background:var(--btn2);color:#fff">🪑 Beside the host</button>
-    <button class="ghost-btn" id="joinAsAnyBtn">Either seat is fine</button>
-  </div>
-</div>
-
 <!-- ============ JOINING: CHOOSE YOUR NAME FIRST ============ -->
 <div class="overlay" id="joinNameOverlay" role="dialog" aria-modal="true" aria-label="Choose your name to join the table">
   <div class="sheet">
@@ -4378,11 +4367,13 @@ function mpHostSeatOf(meta, players){
   }
   return 0;
 }
+/* Hearts has no teams, so the Teammate/Opponent "Pick your seat"
+   sheet never applies: every guest takes the first free seat (the
+   old "Either seat is fine" behaviour). The sheet's markup is gone
+   and mpAskJoinAs is now unreachable; this gate stays as the single
+   decision point so no future caller can show the sheet again. */
 function mpChoiceApplies(meta, players){
-  if(!meta || meta.count!==4 || !players) return false;
-  var open=0;
-  for(var s=0;s<4;s++) if(!players[String(s)]) open++;
-  return open>=2;
+  return false;
 }
 function mpPickSeat(meta, players, pref){
   var count=meta.count, open=[];
@@ -5763,7 +5754,7 @@ function mpReenter(){
      behind — same safety net as the automatic session resume. */
   setTimeout(function(){
     if(!MP.active && !MP.joinPending && !MP.queueing && !MP._queueOfferCode
-       && !$('joinAsOverlay').classList.contains('on')){
+       && !($('joinAsOverlay') && $('joinAsOverlay').classList.contains('on'))){
       mpClearSession();
       mpRefreshReenter();
     }
@@ -6325,9 +6316,6 @@ $('mpQueueLeaveBtn').addEventListener('click', function(){
 $('mpInstallBtn').addEventListener('click', onInstallTap);
 $('lobbyInstallBtn').addEventListener('click', onInstallTap);
 $('mpCreateBtn').addEventListener('click', mpCreate);
-$('joinAsTeamBtn').addEventListener('click', function(){ mpAnswerJoinAs('teammate'); });
-$('joinAsOppBtn').addEventListener('click', function(){ mpAnswerJoinAs('opponent'); });
-$('joinAsAnyBtn').addEventListener('click', function(){ mpAnswerJoinAs(null); });
 $('notifyAllowBtn').addEventListener('click', function(){
   pushMarkAsked();
   $('notifyOverlay').classList.remove('on');
