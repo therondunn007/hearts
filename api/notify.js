@@ -51,7 +51,7 @@ module.exports = async (req, res) => {
     if (!uids.includes(joinerUid)) return res.status(403).json({ error: 'joiner is not seated at this table' });
 
     const code = (roomData.meta && roomData.meta.code) || room;
-    const url = 'https://hearts.vercel.app/?room=' + code;
+    const url = 'https://hearts-sandy-ten.vercel.app/?room=' + code;
     const name = String(joinerName || 'Someone').slice(0, 40);
 
     const tokens = [];

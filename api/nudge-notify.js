@@ -92,7 +92,7 @@ module.exports = async (req, res) => {
     await guardRef.set({ ts: Date.now() });
 
     const code = (roomData.meta && roomData.meta.code) || room;
-    const url = 'https://hearts.vercel.app/?room=' + code;
+    const url = 'https://hearts-sandy-ten.vercel.app/?room=' + code;
 
     const tokens = [];
     const tokSnap = await db.ref('pushTokens/' + toUid).get();

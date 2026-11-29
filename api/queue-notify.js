@@ -66,7 +66,7 @@ module.exports = async (req, res) => {
     }
 
     const code = roomData.meta.code || room;
-    const url = 'https://hearts.vercel.app/?room=' + code;
+    const url = 'https://hearts-sandy-ten.vercel.app/?room=' + code;
 
     // Collect this person's tokens, keeping their push keys so dead tokens
     // can be removed afterwards.

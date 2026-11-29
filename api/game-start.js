@@ -53,7 +53,7 @@ module.exports = async (req, res) => {
     if (host !== hostUid) return res.status(403).json({ error: 'caller is not the host of this table' });
 
     const code = (roomData.meta && roomData.meta.code) || room;
-    const url = 'https://hearts.vercel.app/?room=' + code;
+    const url = 'https://hearts-sandy-ten.vercel.app/?room=' + code;
     const name = String(hostName || 'The host').slice(0, 40);
 
     const tokens = [];
