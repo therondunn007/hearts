@@ -6460,7 +6460,11 @@ $('inviteCloseBtn').addEventListener('click', function(){ $('inviteOverlay').cla
 'use strict';
 /* ================= Friends by game name (in-app, no phone number) =================
    Data model (top level of the same Realtime Database, next to heartsRooms/):
-     handles/{handle}            -> uid        (unique claim; a transaction
+     Hearts keeps its own handle namespace (heartsHandles), separate from
+     Spades' shared handles node — a name claimed in one game is not
+     taken in the other, so each game's directory, search, claim and
+     friend lookup use only its own node.
+     heartsHandles/{handle}      -> uid        (unique claim; a transaction
                                                 only succeeds if the name is
                                                 free or already this player's)
      profiles/{uid}              -> { handle, name, updatedAt }
@@ -6474,9 +6478,10 @@ $('inviteCloseBtn').addEventListener('click', function(){ $('inviteOverlay').cla
           exact child node the recipient's per-player listener watches)
      friendAccepts/{toUid}/{fromUid}  -> { handle, name, since }
      friendDeclines/{toUid}/{fromUid} -> { at }
-   Search and the browsable directory both read the handles node with a
-   key-ordered query (orderByKey), so the security rules need a read rule
-   on the handles node itself, not only on handles/{handle}.
+   Search and the browsable directory both read the heartsHandles node
+   with a key-ordered query (orderByKey), so the security rules need a
+   read rule on the heartsHandles node itself, not only on
+   heartsHandles/{handle}.
    Like multiplayer, the Firebase SDK is only loaded when Friends (or a
    table) is opened, through the same guarded mpConnect() — solo play
    never touches the network, and any failure here only disables Friends. */
@@ -6553,7 +6558,7 @@ function frStartWatch(){
   }, function(){});
   /* The browsable directory: every enrolled handle, A–Z, kept live.
      Capped so a long list stays light; search reaches past the cap. */
-  frDb('handles').orderByKey().limitToFirst(FR_DIR_CAP).on('value', function(snap){
+  frDb('heartsHandles').orderByKey().limitToFirst(FR_DIR_CAP).on('value', function(snap){
     FR.directory=snap.val()||{};
     /* Every enrolled player gets per-player inbox watchers — the feed
        that delivers requests and invites even when a whole-inbox read
@@ -6681,13 +6686,13 @@ function frWatchDirectoryPlayers(){
 /* ---------- Claim / change my handle ---------- */
 /* The claim itself, shared by the Friends sheet (frClaim below) and the
    first-open player-name dialog: runs the unique-claim transaction on
-   handles/{h} and, on success, records the handle on this phone and in
+   heartsHandles/{h} and, on success, records the handle on this phone and in
    the player's profile, freeing any previous handle. Resolves 'ok' when
    the name is this player's, 'taken' when someone else holds it, and
    rejects when the claim could not be attempted (no connection). */
 function frClaimHandle(h){
   return frEnsure().then(function(){
-    return frDb('handles/'+h).transaction(function(cur){
+    return frDb('heartsHandles/'+h).transaction(function(cur){
       if(cur===null || cur===FR.uid) return FR.uid;
       return undefined; /* taken by someone else — abort */
     }).then(function(res){
@@ -6697,8 +6702,8 @@ function frClaimHandle(h){
       try{ localStorage.setItem(FR_HANDLE_KEY, h); }catch(e){}
       frDb('profiles/'+FR.uid).set({ handle:h, name:mpMyName(), updatedAt:Date.now() }).catch(function(){});
       if(old && old!==h){
-        frDb('handles/'+old).once('value').then(function(s){
-          if(s.val()===FR.uid) frDb('handles/'+old).set(null).catch(function(){});
+        frDb('heartsHandles/'+old).once('value').then(function(s){
+          if(s.val()===FR.uid) frDb('heartsHandles/'+old).set(null).catch(function(){});
         });
       }
       return 'ok';
@@ -6709,7 +6714,17 @@ function frClaim(){
   var h=frNorm($('frHandleInput').value);
   if(!h){ frHandleStatus('That name doesn\'t work — use 3–16 letters, numbers or underscores.'); return; }
   frHandleStatus('Checking that name…');
+  /* Same stall guard as the first-open dialog below: the claim has no
+     built-in timeout, so a stalled sign-in or a transaction that never
+     settles used to leave "Checking that name…" on screen forever. A
+     late result after the timeout is ignored. */
+  var settled=false;
+  var timer=setTimeout(function(){
+    if(settled) return; settled=true;
+    frHandleStatus('Could not connect to the multiplayer service. Check your internet connection and try again — solo play still works offline.');
+  }, 12000);
   frClaimHandle(h).then(function(outcome){
+    if(settled) return; settled=true; clearTimeout(timer);
     if(outcome==='taken'){
       frHandleStatus('@'+h+' is already taken by another player — the first player to claim a name keeps it. Try a different name.');
       sndBad();
@@ -6719,18 +6734,19 @@ function frClaim(){
     toast('Game name claimed: @'+h+' ♥');
     frRenderAll();
   }).catch(function(){
+    if(settled) return; settled=true; clearTimeout(timer);
     frHandleStatus('Could not connect to the multiplayer service. Check your internet connection and try again — solo play still works offline.');
   });
 }
 /* ---------- Delete my game name ----------
    Removes BOTH records that make a name enrolled:
-     handles/{handle} -> null   (the unique claim; search and the
+     heartsHandles/{handle} -> null   (the unique claim; search and the
                                  browsable directory both read this node,
                                  so the name leaves both at once, and the
                                  freed name can be claimed by anyone)
      profiles/{uid}   -> null   (this player's own profile entry)
    The deletes use the exact same owner writes the change-name flow
-   already relies on (handles/{old} is set to null there after checking
+   already relies on (heartsHandles/{old} is set to null there after checking
    the stored uid matches), and profiles/{uid} is only ever written by
    its owner. Afterwards this player simply has no game name — the claim
    box above is how a new one gets claimed. Friends lists are left
@@ -6769,11 +6785,11 @@ function frDeleteHandle(){
   frEnsure().then(function(){
     /* Only the owner can free a name: read the claim back and delete it
        only if it still points at this player. */
-    return frDb('handles/'+h).once('value').then(function(snap){
+    return frDb('heartsHandles/'+h).once('value').then(function(snap){
       if(snap.val()!==FR.uid){
         throw new Error('claim-mismatch');
       }
-      return frDb('handles/'+h).set(null);
+      return frDb('heartsHandles/'+h).set(null);
     });
   }).then(function(){
     /* The claim is freed. Now remove the profile entry too. */
@@ -6835,7 +6851,7 @@ function frClaimedHandle(){
   if(FR.handle) return FR.handle;
   try{ return localStorage.getItem(FR_HANDLE_KEY)||null; }catch(e){ return null; }
 }
-var WELCOME_NAME={ busy:false };
+var WELCOME_NAME={ busy:false, attempt:0 };
 function welcomeNameMaybeShow(){
   /* Start screen only, on load: a resumed autosaved game, a table
      reconnect or an invite link owns the screen instead, and the
@@ -6854,9 +6870,11 @@ function welcomeNameMaybeShow(){
 }
 function welcomeNameSetBusy(busy){
   WELCOME_NAME.busy=busy;
-  var s=$('welcomeNameSaveBtn'), l=$('welcomeNameLaterBtn');
+  var s=$('welcomeNameSaveBtn');
   if(s) s.disabled=busy;
-  if(l) l.disabled=busy;
+  /* Later stays enabled while a save is in flight: a stalled claim must
+     never trap the player in this dialog — tapping Later always lets
+     them out to play. */
 }
 function welcomeNameSave(){
   if(WELCOME_NAME.busy) return;
@@ -6872,26 +6890,50 @@ function welcomeNameSave(){
      succeeds, and restored if the name turns out to be taken. */
   var prevName=customNames.you;
   customNames.you=name;
-  frClaimHandle(h).then(function(outcome){
-    welcomeNameSetBusy(false);
-    if(outcome==='taken'){
+  /* The claim has no built-in timeout: a stalled sign-in or a
+     transaction that never settles used to hang this dialog forever
+     ("Saving your name…" with both buttons dead). Race it against a
+     12-second timer so it always answers, and ignore any late result
+     once the player has bailed out with Later. */
+  var attempt=++WELCOME_NAME.attempt;
+  var settled=false;
+  var finish=function(fn){
+    if(settled || attempt!==WELCOME_NAME.attempt) return;
+    settled=true; welcomeNameSetBusy(false); fn();
+  };
+  var timer=setTimeout(function(){
+    finish(function(){
       customNames.you=prevName;
-      frSetStatus('welcomeNameStatus','That name is already taken — try another one');
-      sndBad();
-      return;
-    }
-    saveSettings();
-    $('welcomeNameOverlay').classList.remove('on');
-    toast('Welcome, '+name+'! Friends can find you as @'+h+' ♥');
+      frSetStatus('welcomeNameStatus','Your name couldn\'t be saved — check your internet connection and try again, or tap Later.');
+    });
+  }, 12000);
+  frClaimHandle(h).then(function(outcome){
+    clearTimeout(timer);
+    finish(function(){
+      if(outcome==='taken'){
+        customNames.you=prevName;
+        frSetStatus('welcomeNameStatus','That name is already taken — try another one');
+        sndBad();
+        return;
+      }
+      saveSettings();
+      $('welcomeNameOverlay').classList.remove('on');
+      toast('Welcome, '+name+'! Friends can find you as @'+h+' ♥');
+    });
   }).catch(function(){
-    welcomeNameSetBusy(false);
-    customNames.you=prevName;
-    frSetStatus('welcomeNameStatus','Your name couldn\'t be saved — check your internet connection and try again, or tap Later.');
+    clearTimeout(timer);
+    finish(function(){
+      customNames.you=prevName;
+      frSetStatus('welcomeNameStatus','Your name couldn\'t be saved — check your internet connection and try again, or tap Later.');
+    });
   });
 }
 $('welcomeNameSaveBtn').addEventListener('click', welcomeNameSave);
 $('welcomeNameLaterBtn').addEventListener('click', function(){
-  if(WELCOME_NAME.busy) return;
+  /* Always closable, even mid-save: bailing out abandons this save
+     attempt, and a late claim result is ignored. */
+  WELCOME_NAME.attempt++;
+  welcomeNameSetBusy(false);
   $('welcomeNameOverlay').classList.remove('on');
 });
 $('welcomeNameInput').addEventListener('keydown', function(e){ if(e.key==='Enter') welcomeNameSave(); });
@@ -6935,7 +6977,7 @@ function frAddByHandle(){
   if(!h){ frSetStatus('frAddStatus','Type their game name — 3–16 letters, numbers or underscores.'); return; }
   frSetStatus('frAddStatus','Looking up @'+h+'…');
   frEnsure().then(function(){
-    return frDb('handles/'+h).once('value').then(function(snap){
+    return frDb('heartsHandles/'+h).once('value').then(function(snap){
       var toUid=snap.val();
       if(!toUid){ frSetStatus('frAddStatus','No player has claimed @'+h+' yet — check the spelling, try search, or browse the list above.'); return; }
       frSendRequestTo(toUid, h);
@@ -7027,7 +7069,7 @@ function frDoSearch(){
   if(q.length<2){ box.innerHTML='<p class="small muted">Type at least 2 letters to search enrolled game names.</p>'; return; }
   box.innerHTML='<p class="small muted">Searching…</p>';
   frEnsure().then(function(){
-    return frDb('handles').orderByKey().startAt(q).endAt(q+'\uf8ff').limitToFirst(FR_SEARCH_CAP).once('value');
+    return frDb('heartsHandles').orderByKey().startAt(q).endAt(q+'\uf8ff').limitToFirst(FR_SEARCH_CAP).once('value');
   }).then(function(snap){
     var val=snap.val()||{};
     var keys=Object.keys(val).sort();
