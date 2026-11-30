@@ -4165,6 +4165,10 @@ function mpLoadSdk(){
   }, Promise.resolve()).then(function(){
     if(!(window.firebase && window.firebase.database)) throw new Error('sdk');
   });
+  /* A failed download must not poison the cache: clear it so the lazy
+     load (or a later retry) can try the download again instead of
+     failing instantly on the rejected promise. */
+  mpSdkPromise.catch(function(){ mpSdkPromise=null; });
   return mpSdkPromise;
 }
 function mpConnect(){
@@ -4195,6 +4199,13 @@ function mpConnect(){
     });
   });
 }
+/* Preload the Firebase SDK at page load (fire-and-forget, guarded): on a
+   slow connection the cold-start chain (SDK download + auth +
+   transaction) can exceed the claim timeout, so start the download
+   early — the claim race then only covers auth + transaction. The lazy
+   load in mpConnect reuses this same promise, and a failure here is
+   swallowed so solo play is untouched. */
+try{ mpLoadSdk().catch(function(){}); }catch(e){}
 /* ================= Join notifications (Firebase Cloud Messaging) =================
    When someone sits down at your table, their phone POSTs to the game's
    own /api/notify endpoint, which pushes a pop-up to every other seated
@@ -6722,7 +6733,7 @@ function frClaim(){
   var timer=setTimeout(function(){
     if(settled) return; settled=true;
     frHandleStatus('Could not connect to the multiplayer service. Check your internet connection and try again — solo play still works offline.');
-  }, 12000);
+  }, 30000);
   frClaimHandle(h).then(function(outcome){
     if(settled) return; settled=true; clearTimeout(timer);
     if(outcome==='taken'){
@@ -6893,7 +6904,7 @@ function welcomeNameSave(){
   /* The claim has no built-in timeout: a stalled sign-in or a
      transaction that never settles used to hang this dialog forever
      ("Saving your name…" with both buttons dead). Race it against a
-     12-second timer so it always answers, and ignore any late result
+     30-second timer so it always answers, and ignore any late result
      once the player has bailed out with Later. */
   var attempt=++WELCOME_NAME.attempt;
   var settled=false;
@@ -6906,7 +6917,7 @@ function welcomeNameSave(){
       customNames.you=prevName;
       frSetStatus('welcomeNameStatus','Your name couldn\'t be saved — check your internet connection and try again, or tap Later.');
     });
-  }, 12000);
+  }, 30000);
   frClaimHandle(h).then(function(outcome){
     clearTimeout(timer);
     finish(function(){
@@ -6917,6 +6928,9 @@ function welcomeNameSave(){
         return;
       }
       saveSettings();
+      /* Clear the "Saving your name…" status now that the claim
+         succeeded, so no stale text is left on the dialog. */
+      frSetStatus('welcomeNameStatus','');
       $('welcomeNameOverlay').classList.remove('on');
       toast('Welcome, '+name+'! Friends can find you as @'+h+' ♥');
     });
