@@ -3304,11 +3304,7 @@ function mpQueueMaybeOffer(){
   MP._queueHoldWritten=hold;
   mpRef('queueHold').set(hold).then(function(){
     try{
-      fetch('/api/queue-notify', {
-        method:'POST',
-        headers:{ 'Content-Type':'application/json' },
-        body:JSON.stringify({ room:MP.code, uid:first.uid })
-      }).catch(function(){});
+      mpNotifyPost('/api/queue-notify', { room:MP.code, uid:first.uid });
     }catch(e){}
   }).catch(function(){});
 }
@@ -3793,11 +3789,7 @@ function nudgeButtonFor(viewIdx){
 function mpNotifyNudge(toUid){
   try{
     if(!MP.code || !MP.uid || !toUid) return;
-    fetch('/api/nudge-notify', {
-      method:'POST',
-      headers:{ 'Content-Type':'application/json' },
-      body:JSON.stringify({ room:MP.code, fromUid:MP.uid, toUid:toUid })
-    }).catch(function(){});
+    mpNotifyPost('/api/nudge-notify', { room:MP.code, fromUid:MP.uid, toUid:toUid });
   }catch(e){}
 }
 function mpSendNudge(viewIdx){
@@ -4233,18 +4225,31 @@ try{ mpLoadSdk().catch(function(){}); }catch(e){}
    service worker). Everything here is guarded: no Notification /
    serviceWorker / PushManager support means no prompt, no error, and
    multiplayer works exactly as before. The VAPID key is public by
-   design — it only identifies this app to the push services. */
+   design — it only identifies this app to the push services.
+   Dec 14, 2026 audit: no manual firebase-messaging-sw.js registration
+   here (that scope-'/' collision was the NFL Pool bug) — getToken()
+   with no serviceWorkerRegistration lets the SDK use its own push
+   scope, clear of the app sw.js at './'. What was broken: a saved
+   token short-circuited pushMaybeAsk, so on later opens the token/uid
+   was never re-registered and onMessage/onTokenRefresh were never
+   armed; and toggling notifications off was silently undone on the
+   next open because permission stayed granted. Both fixed below:
+   granted permission re-registers on every ask point (saving is a
+   no-op when token+uid+origin are unchanged), unless the player
+   explicitly turned notifications off in the menu. */
 var PUSH_VAPID_KEY='BKwmI-dy5JBzPoN1fQNN50k89tTGWarYQiecOGRI3sWX8CJhD2z1vc28YmsC9OdOOaqusV5cVY805Iei-zMRDvI';
 var PUSH_ASKED_KEY='hearts.pushAsked.v1';
 var PUSH_TOKEN_KEY='hearts.pushToken.v1';
-var pushMessaging=null, pushSdkPromise=null;
+var PUSH_OFF_KEY='hearts.pushOff.v1';
+var pushMessaging=null, pushSdkPromise=null, pushInitPromise=null;
+function pushOptedOut(){ try{ return !!localStorage.getItem(PUSH_OFF_KEY); }catch(e){ return false; } }
 function pushSupported(){
   return ('Notification' in window) && ('serviceWorker' in navigator) && ('PushManager' in window);
 }
 function pushSaved(){
   try{ return JSON.parse(localStorage.getItem(PUSH_TOKEN_KEY)||'null'); }catch(e){ return null; }
 }
-function pushIsOn(){ var s=pushSaved(); return !!(s && s.token); }
+function pushIsOn(){ var s=pushSaved(); return !!(s && s.token && pushSupported() && Notification.permission==='granted' && !pushOptedOut()); }
 function pushSyncMenuHint(){ var h=$('notifyHint'); if(h) h.textContent=pushIsOn()?'on':'off'; }
 function mpLoadMessagingSdk(){
   if(window.firebase && window.firebase.messaging) return Promise.resolve();
@@ -4261,12 +4266,13 @@ function mpLoadMessagingSdk(){
     });
   }).then(function(){
     if(!(window.firebase && window.firebase.messaging)) throw new Error('sdk');
-  });
+  }).catch(function(e){ pushSdkPromise=null; throw e; });
   return pushSdkPromise;
 }
 function pushInitMessaging(){
   if(pushMessaging) return Promise.resolve(pushMessaging);
-  return mpConnect().then(function(){
+  if(pushInitPromise) return pushInitPromise;
+  pushInitPromise=mpConnect().then(function(){
     return mpLoadMessagingSdk();
   }).then(function(){
     pushMessaging=firebase.messaging();
@@ -4284,6 +4290,8 @@ function pushInitMessaging(){
       }
       if(data.type==='start'){
         toast((cleanName(data.hostName||'')||'The host')+' started the game ♥');
+      }else if(data.type==='queue'){
+        toast('🎉 A seat opened at your table — tap Join to take it!');
       }else{
         var who=cleanName(data.joinerName||'')||'Someone';
         toast(note.body || (who+' joined your table ♥'));
@@ -4298,25 +4306,32 @@ function pushInitMessaging(){
       });
     }
     return pushMessaging;
-  });
+  }).catch(function(e){ pushInitPromise=null; throw e; });
+  return pushInitPromise;
 }
 function pushSaveToken(token){
   if(!token || !MP.db || !MP.uid) return Promise.resolve(false);
   var saved=pushSaved();
-  if(saved && saved.token===token && saved.uid===MP.uid){ pushSyncMenuHint(); return Promise.resolve(true); }
+  var origin=''; try{ origin=location.origin||''; }catch(e){}
+  if(saved && saved.token===token && saved.uid===MP.uid && saved.origin===origin){ pushSyncMenuHint(); return Promise.resolve(true); }
   var ref=MP.db.ref('pushTokens/'+MP.uid).push();
-  return ref.set({ token:token, at:Date.now() }).then(function(){
+  /* game+origin tag: pushTokens is shared by every game on this
+     Firebase project, and a token belongs to the origin whose service
+     worker subscribed it — the tag lets each game's server skip the
+     other games' tokens instead of buzzing the phone once per game. */
+  return ref.set({ token:token, at:Date.now(), game:'hearts', origin:origin }).then(function(){
     /* A refreshed token replaces the old one — drop the stale entry. */
     if(saved && saved.key && saved.uid===MP.uid && saved.key!==ref.key){
       MP.db.ref('pushTokens/'+MP.uid+'/'+saved.key).set(null).catch(function(){});
     }
-    try{ localStorage.setItem(PUSH_TOKEN_KEY, JSON.stringify({ key:ref.key, token:token, uid:MP.uid })); }catch(e){}
+    try{ localStorage.setItem(PUSH_TOKEN_KEY, JSON.stringify({ key:ref.key, token:token, uid:MP.uid, origin:origin })); }catch(e){}
     pushSyncMenuHint();
     return true;
   }).catch(function(){ return false; });
 }
 function pushEnable(){
   if(!pushSupported()) return Promise.resolve(false);
+  try{ localStorage.removeItem(PUSH_OFF_KEY); }catch(e){}
   return pushInitMessaging().then(function(msg){
     if(!msg) return false;
     return Notification.requestPermission().then(function(perm){
@@ -4330,26 +4345,52 @@ function pushEnable(){
 }
 function pushDisable(){
   var saved=pushSaved();
-  var jobs=[];
-  if(saved && saved.key && MP.db && MP.uid){
-    jobs.push(MP.db.ref('pushTokens/'+MP.uid+'/'+saved.key).set(null).catch(function(){}));
-  }
+  try{ localStorage.setItem(PUSH_OFF_KEY,'1'); }catch(e){}
   try{ localStorage.removeItem(PUSH_TOKEN_KEY); }catch(e){}
   pushSyncMenuHint();
-  if(pushMessaging && typeof pushMessaging.deleteToken==='function'){
-    jobs.push(pushMessaging.deleteToken().catch(function(){}));
-  }
-  return Promise.all(jobs).then(function(){ pushSyncMenuHint(); });
+  return mpConnect().then(function(){
+    var jobs=[];
+    var owner=(saved && saved.uid) || MP.uid;
+    if(saved && saved.key && MP.db && owner){
+      jobs.push(MP.db.ref('pushTokens/'+owner+'/'+saved.key).set(null).catch(function(){}));
+    }
+    jobs.push(pushInitMessaging().then(function(msg){
+      if(msg && typeof msg.deleteToken==='function') return msg.deleteToken();
+    }).catch(function(){}));
+    return Promise.all(jobs);
+  }).catch(function(){}).then(function(){ pushSyncMenuHint(); });
 }
-/* Ask once — the first time this player creates or joins a table. */
+/* Ask once — the first time this player creates or joins a table.
+   After that: permission already granted means silently re-register
+   on every open/create/join (tokens and uids rotate, dead entries get
+   pruned server-side, and this is also what arms the foreground
+   onMessage handler for the session) — unless the player turned
+   notifications off in the menu, which sticks until they turn them
+   back on there. Dismissing the ask still means never ask again. */
 function pushMaybeAsk(){
   if(!pushSupported()) return;
-  if(pushIsOn()) return;
+  if(pushOptedOut()) return;
+  if(Notification.permission==='granted'){ pushEnable(); return; }
   var asked=false;
   try{ asked=!!localStorage.getItem(PUSH_ASKED_KEY); }catch(e){}
-  if(Notification.permission==='granted'){ pushEnable(); return; }
   if(asked || Notification.permission==='denied') return;
   var ov=$('notifyOverlay'); if(ov) ov.classList.add('on');
+}
+/* Fire-and-forget notify POST that still leaves a trace: failures and
+   server reasons go to the console instead of vanishing, but never
+   block or toast — the sender isn't the person who'd fix it. */
+function mpNotifyPost(path, body){
+  try{
+    fetch(path, {
+      method:'POST',
+      headers:{ 'Content-Type':'application/json' },
+      body:JSON.stringify(body)
+    }).then(function(r){
+      return r.json().catch(function(){ return {}; }).then(function(j){
+        if(!r.ok || (j && j.failed)) console.warn('[hearts push]', path, r.status, j);
+      });
+    }).catch(function(e){ console.warn('[hearts push]', path, e && e.message); });
+  }catch(e){}
 }
 function pushMarkAsked(){ try{ localStorage.setItem(PUSH_ASKED_KEY,'1'); }catch(e){} }
 /* Fire-and-forget: tell the table someone just sat down. Never blocks
@@ -4359,11 +4400,7 @@ function pushMarkAsked(){ try{ localStorage.setItem(PUSH_ASKED_KEY,'1'); }catch(
 function mpNotifyJoined(){
   try{
     if(!MP.code || !MP.uid) return;
-    fetch('/api/notify', {
-      method:'POST',
-      headers:{ 'Content-Type':'application/json' },
-      body:JSON.stringify({ room:MP.code, joinerUid:MP.uid, joinerName:mpMyName() })
-    }).catch(function(){});
+    mpNotifyPost('/api/notify', { room:MP.code, joinerUid:MP.uid, joinerName:mpMyName() });
   }catch(e){}
 }
 /* Fire-and-forget: the host started the game, so tell the rest of the
@@ -4373,11 +4410,7 @@ function mpNotifyJoined(){
 function mpNotifyGameStarted(){
   try{
     if(!MP.code || !MP.uid) return;
-    fetch('/api/game-start', {
-      method:'POST',
-      headers:{ 'Content-Type':'application/json' },
-      body:JSON.stringify({ room:MP.code, hostUid:MP.uid, hostName:mpMyName() })
-    }).catch(function(){});
+    mpNotifyPost('/api/game-start', { room:MP.code, hostUid:MP.uid, hostName:mpMyName() });
   }catch(e){}
 }
 
@@ -7136,6 +7169,9 @@ setTimeout(welcomeNameMaybeShow, 700);
    downloaded file copy). */
 setTimeout(function(){
   try{
+    /* Already granted: re-register silently whatever screen resumed.
+       Not yet asked: only offer on the bare start screen, as before. */
+    if(pushSupported() && Notification.permission==='granted'){ pushMaybeAsk(); return; }
     var s=$('startScreen');
     if(s && s.classList.contains('on') && !document.querySelector('.overlay.on')) pushMaybeAsk();
   }catch(e){}

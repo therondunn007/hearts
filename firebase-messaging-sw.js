@@ -13,7 +13,10 @@ const messaging = firebase.messaging();
 messaging.onBackgroundMessage(function (payload) {
   var data = payload.data || {};
   var notif = payload.notification || {};
-  var title = notif.title || 'Someone joined your table';
+  var title = notif.title || (data.type === 'start' ? 'The host started the game'
+    : data.type === 'queue' ? 'A seat opened at your table'
+    : data.type === 'nudge' ? 'Your turn at the table'
+    : 'Someone joined your table');
   var body = notif.body || 'Tap to jump in.';
   var url = data.url || 'https://hearts-sandy-ten.vercel.app/';
   self.registration.showNotification(title, {
@@ -21,7 +24,8 @@ messaging.onBackgroundMessage(function (payload) {
     icon: '/icon-192.png',
     badge: '/icon-192.png',
     data: { url: url },
-    tag: data.tag || 'hearts-table-join'
+    tag: data.tag || 'hearts-table-join',
+    renotify: true
   });
 });
 
