@@ -9,7 +9,8 @@ const admin = require('firebase-admin');
 let app = null;
 function getApp() {
   if (app) return app;
-  const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT || '{}');
+  if (!process.env.FIREBASE_SERVICE_ACCOUNT) throw new Error('FIREBASE_SERVICE_ACCOUNT not configured');
+  const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
   app = admin.initializeApp({
     credential: admin.credential.cert(sa),
     databaseURL: 'https://spades-multiplayer-65d6c-default-rtdb.firebaseio.com',
@@ -19,6 +20,54 @@ function getApp() {
 
 // players node shape: heartsRooms/{code}/players/{seat} = {uid, name, ...}
 // Be tolerant: also accept a uid-keyed map.
+
+const HEARTS_ORIGIN = 'https://hearts-sandy-ten.vercel.app';
+// Collect tokens for the given uids into a token -> [uid, key] map:
+// dedupes a token saved under two uids/keys (uid rotation) so the phone
+// buzzes once, keeps the address so dead tokens can be pruned, and skips
+// tokens tagged for another game/origin (pushTokens is shared across
+// every game on this Firebase project; untagged legacy entries are kept
+// so existing registrations keep working until they re-register).
+async function collectTokens(db, uids) {
+  const byToken = new Map();
+  for (const uid of uids) {
+    const tokSnap = await db.ref('pushTokens/' + uid).get();
+    if (!tokSnap.exists()) continue;
+    const val = tokSnap.val();
+    const entries = typeof val === 'string' ? [[null, val]]
+      : (val && typeof val === 'object') ? Object.keys(val).map((k) => [k, val[k]]) : [];
+    for (const [key, t] of entries) {
+      const token = typeof t === 'string' ? t : (t && typeof t.token === 'string' ? t.token : null);
+      if (!token) continue;
+      if (t && typeof t === 'object') {
+        if (t.game && t.game !== 'hearts') continue;
+        if (t.origin && t.origin !== HEARTS_ORIGIN) continue;
+      }
+      if (!byToken.has(token)) byToken.set(token, [uid, key]);
+    }
+  }
+  return byToken;
+}
+// Send, prune tokens FCM says are dead, and surface the first error code
+// instead of a bare failed count.
+async function sendAndPrune(db, byToken, message) {
+  const tokens = [...byToken.keys()];
+  const result = await admin.messaging().sendEachForMulticast({ ...message, tokens });
+  const dead = [];
+  (result.responses || []).forEach((r, i) => {
+    const code = r.error && r.error.code;
+    if (code === 'messaging/registration-token-not-registered' ||
+        code === 'messaging/invalid-registration-token') {
+      const [uid, key] = byToken.get(tokens[i]) || [];
+      if (uid) dead.push(db.ref('pushTokens/' + uid + (key ? '/' + key : '')).remove().catch(() => {}));
+    }
+  });
+  await Promise.all(dead);
+  const firstErr = (result.responses || []).find((r) => r.error);
+  return { sent: result.successCount, failed: result.failureCount, pruned: dead.length,
+    ...(firstErr ? { reason: (firstErr.error && firstErr.error.code) || 'send error' } : {}) };
+}
+
 function seatedUids(roomData) {
   const players = roomData.players || {};
   const uids = [];
@@ -54,32 +103,16 @@ module.exports = async (req, res) => {
     const url = 'https://hearts-sandy-ten.vercel.app/?room=' + code;
     const name = String(joinerName || 'Someone').slice(0, 40);
 
-    const tokens = [];
-    for (const uid of uids) {
-      if (uid === joinerUid) continue;
-      const tokSnap = await db.ref('pushTokens/' + uid).get();
-      if (!tokSnap.exists()) continue;
-      const val = tokSnap.val();
-      if (typeof val === 'string') tokens.push(val);
-      else if (val && typeof val === 'object') {
-        for (const k of Object.keys(val)) {
-          const t = val[k];
-          if (typeof t === 'string') tokens.push(t);
-          else if (t && typeof t.token === 'string') tokens.push(t.token);
-        }
-      }
-    }
-    if (!tokens.length) return res.status(200).json({ sent: 0, reason: 'no tokens for other players' });
-
-    const result = await admin.messaging().sendEachForMulticast({
-      tokens,
+    const byToken = await collectTokens(db, uids.filter((uid) => uid !== joinerUid));
+    if (!byToken.size) return res.status(200).json({ sent: 0, reason: 'no tokens for other players' });
+    const out = await sendAndPrune(db, byToken, {
       notification: { title: name + ' joined your table', body: 'Tap to jump in.' },
-      data: { room: code, url },
+      data: { room: code, url, type: 'join', joinerName: name, tag: 'hearts-table-join' },
       webpush: { fcm_options: { link: url } },
     });
-    return res.status(200).json({ sent: result.successCount, failed: result.failureCount });
+    return res.status(200).json(out);
   } catch (e) {
     console.error('notify error', e && e.message ? e.message : e);
-    return res.status(500).json({ error: 'notify failed' });
+    return res.status(500).json({ error: 'notify failed: ' + ((e && (e.code || e.message)) || 'unknown') });
   }
 };
